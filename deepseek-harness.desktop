@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=DeepSeek Harness
+GenericName=AI Coding Agent
+Comment=DeepSeek Harness — local AI coding agent desktop app
+Exec=@EXEC@
+Icon=deepseek-harness
+Terminal=false
+Categories=Development;IDE;WebDevelopment;
+Keywords=deepseek;harness;agent;ai;coding;
+StartupNotify=true
+StartupWMClass=@WMCLASS@
+X-DeepSeek-Harness-Managed=true

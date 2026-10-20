@@ -1,0 +1,352 @@
+#!/usr/bin/env bash
+# deepseek-harness-app — run DeepSeek Harness (`npx @deepseek-ai/dsh web`) as a
+# Linux desktop app: it starts (or reuses) the local server and opens the UI in
+# a chromeless app window bound to a .desktop entry.
+#
+# Commands:
+#   deepseek-harness-app                 open the app window (starting the server if needed)
+#   deepseek-harness-app --stop          stop the local server
+#   deepseek-harness-app --status        report server state and URL
+#   deepseek-harness-app --url           print the tokenized app URL
+#   deepseek-harness-app --restart       stop and reopen
+#   deepseek-harness-app -- [args...]    pass extra flags to `dsh web`
+#
+# Configuration file (sourced if present): ~/.config/deepseek-harness/app.conf
+#   DSH_APP_HOST=127.0.0.1               bind address for the local server
+#   DSH_APP_PORT=8787                    fixed port so the app URL is stable
+#   DSH_APP_PACKAGE=@deepseek-ai/dsh     npm package to boot
+#   DSH_APP_BROWSER=                     browser binary (auto-detected when empty)
+#   DSH_APP_QUIT_WITH_WINDOW=0           1 = stop the server when the window closes
+#   DSH_APP_START_TIMEOUT=120            seconds to wait for the server to be ready
+set -euo pipefail
+
+APP_ID="deepseek-harness"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/deepseek-harness"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/deepseek-harness"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/deepseek-harness"
+APP_DESKTOP_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/deepseek-harness.desktop"
+LOG_FILE="$STATE_DIR/server.log"
+PID_FILE="$STATE_DIR/server.pid"
+URL_FILE="$STATE_DIR/url"
+
+# Defaults; app.conf and the environment can override them.
+DSH_APP_HOST="${DSH_APP_HOST:-127.0.0.1}"
+DSH_APP_PORT="${DSH_APP_PORT:-8787}"
+DSH_APP_PACKAGE="${DSH_APP_PACKAGE:-@deepseek-ai/dsh}"
+DSH_APP_BROWSER="${DSH_APP_BROWSER:-}"
+DSH_APP_QUIT_WITH_WINDOW="${DSH_APP_QUIT_WITH_WINDOW:-0}"
+DSH_APP_START_TIMEOUT="${DSH_APP_START_TIMEOUT:-120}"
+
+if [ -f "$CONFIG_DIR/app.conf" ]; then
+  # shellcheck disable=SC1091
+  . "$CONFIG_DIR/app.conf"
+fi
+
+usage() {
+  cat <<'EOF'
+deepseek-harness-app — run DeepSeek Harness (npx @deepseek-ai/dsh web) as a Linux desktop app.
+
+Usage:
+  deepseek-harness-app                 open the app window (starting the server if needed)
+  deepseek-harness-app --stop          stop the local server
+  deepseek-harness-app --status        report server state and URL
+  deepseek-harness-app --url           print the tokenized app URL
+  deepseek-harness-app --restart       stop and reopen
+  deepseek-harness-app --reset-profile  back up and reset the app browser profile
+  deepseek-harness-app --keep-server   never stop the server when the window closes
+  deepseek-harness-app --quit-with-window  stop the server when the window closes
+  deepseek-harness-app -- [args...]    pass extra flags to `dsh web`
+
+Configuration file (sourced if present): ~/.config/deepseek-harness/app.conf
+  DSH_APP_HOST=127.0.0.1               bind address for the local server
+  DSH_APP_PORT=8787                    fixed port so the app URL is stable
+  DSH_APP_PACKAGE=@deepseek-ai/dsh     npm package to boot
+  DSH_APP_BROWSER=                     browser binary (auto-detected when empty)
+  DSH_APP_QUIT_WITH_WINDOW=0           1 = stop the server when the window closes
+  DSH_APP_START_TIMEOUT=120            seconds to wait for the server to be ready
+EOF
+}
+
+log() {
+  mkdir -p "$STATE_DIR"
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG_FILE"
+  printf '%s\n' "$*"
+}
+
+die() {
+  printf 'deepseek-harness-app: %s\n' "$*" >&2
+  exit 1
+}
+
+find_npx() {
+  if command -v npx >/dev/null 2>&1; then
+    command -v npx
+    return 0
+  fi
+  local candidate
+  candidate="$(ls -1d "$HOME"/.nvm/versions/node/*/bin/npx 2>/dev/null | sort -V | tail -1)"
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  for candidate in /usr/local/bin/npx /usr/bin/npx; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+server_pid() {
+  [ -f "$PID_FILE" ] || return 1
+  local pid cmd
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  # After a reboot the PID file may point at an unrelated recycled process;
+  # only trust it when it really is our dsh server, so --stop never signals
+  # a stranger and reuse never trusts a stale URL.
+  cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+  case "$cmd" in
+    *dsh*) printf '%s\n' "$pid" ;;
+    *) return 1 ;;
+  esac
+}
+
+server_reachable() {
+  command -v curl >/dev/null 2>&1 || return 1
+  curl -s -o /dev/null --max-time 2 "http://$DSH_APP_HOST:$DSH_APP_PORT/" 2>/dev/null
+}
+
+read_url() {
+  [ -f "$URL_FILE" ] || return 1
+  local url
+  url="$(cat "$URL_FILE" 2>/dev/null || true)"
+  [ -n "$url" ] || return 1
+  printf '%s\n' "$url"
+}
+
+start_server() {
+  local npx pid i url
+  npx="$(find_npx)" || die "npx not found. Install Node.js or add it to PATH."
+  mkdir -p "$STATE_DIR"
+  chmod 700 "$STATE_DIR"
+  : >"$LOG_FILE"
+  rm -f "$URL_FILE"
+
+  log "starting server: $npx --prefer-offline $DSH_APP_PACKAGE web --no-open --host $DSH_APP_HOST --port $DSH_APP_PORT"
+  # Own process group (setsid) so --stop can tear down npx and the node child.
+  setsid nohup "$npx" --prefer-offline "$DSH_APP_PACKAGE" web \
+    --no-open --host "$DSH_APP_HOST" --port "$DSH_APP_PORT" "$@" \
+    >>"$LOG_FILE" 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" >"$PID_FILE"
+
+  for ((i = 0; i < DSH_APP_START_TIMEOUT * 2; i++)); do
+    url="$(grep -m1 -oE 'https?://[^[:space:]]*token=[^[:space:]]*' "$LOG_FILE" || true)"
+    if [ -n "$url" ]; then
+      printf '%s\n' "$url" >"$URL_FILE"
+      chmod 600 "$URL_FILE"
+      log "server ready: pid=$pid url=$url"
+      return 0
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      rm -f "$PID_FILE"
+      printf 'deepseek-harness-app: server exited during startup. Last log lines:\n' >&2
+      tail -n 15 "$LOG_FILE" >&2
+      exit 1
+    fi
+    sleep 0.5
+  done
+  die "server did not become ready within ${DSH_APP_START_TIMEOUT}s (see $LOG_FILE)"
+}
+
+stop_server() {
+  local pid
+  if ! pid="$(server_pid)"; then
+    log "no running server found"
+    rm -f "$PID_FILE" "$URL_FILE"
+    return 0
+  fi
+  log "stopping server: pid=$pid"
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  for ((i = 0; i < 20; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    log "server ignored SIGTERM, killing: pid=$pid"
+    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE" "$URL_FILE"
+  log "server stopped"
+}
+
+reset_profile() {
+  # The dedicated browser profile is disposable app state (single-site cache
+  # for the local server; all real state lives server-side). If the window
+  # ever loses its icon due to stale profile state, this backs the profile
+  # up and lets the next launch recreate it fresh. Refuses to run while a
+  # window is open.
+  if pgrep -f "user-data-dir=$DATA_DIR/chrome-profile" >/dev/null 2>&1; then
+    die "close the app window first (a Chrome instance is using the profile)"
+  fi
+  if [ -d "$DATA_DIR/chrome-profile" ]; then
+    local bak="$DATA_DIR/chrome-profile.bak.$(date +%Y%m%d%H%M%S)"
+    mv "$DATA_DIR/chrome-profile" "$bak"
+    log "profile backed up to $bak; it will be recreated on next launch"
+  else
+    log "no profile to reset"
+  fi
+}
+
+show_status() {
+  if pid="$(server_pid)"; then
+    printf 'server: running (pid %s)\n' "$pid"
+  else
+    printf 'server: stopped\n'
+  fi
+  if url="$(read_url)"; then
+    printf 'url: %s\n' "$url"
+  else
+    printf 'url: (none recorded)\n'
+  fi
+  printf 'log: %s\n' "$LOG_FILE"
+}
+
+pick_browser() {
+  if [ -n "$DSH_APP_BROWSER" ]; then
+    printf '%s\n' "$DSH_APP_BROWSER"
+    return 0
+  fi
+  local b
+  for b in google-chrome-stable google-chrome chromium chromium-browser brave-browser microsoft-edge; do
+    if command -v "$b" >/dev/null 2>&1; then
+      printf '%s\n' "$b"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Window class Chromium really advertises for `--app=<url>` windows.
+# Chromium IGNORES --class for these windows and instead uses
+# `chrome-<host>__-Default` (verified via WAYLAND_DEBUG + KWin: the value
+# depends on the host only, not the port, and flag order does not matter).
+# The installed .desktop entry must use exactly this as StartupWMClass, or
+# the taskbar/titlebar fall back to the generic Wayland icon.
+chrome_window_class() {
+  local host="$DSH_APP_HOST"
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  printf 'chrome-%s__-Default\n' "$host"
+}
+
+# Keep the installed menu entry's StartupWMClass in sync with the class above
+# (it follows DSH_APP_HOST). Only touches entries created by install.sh
+# (marked X-DeepSeek-Harness-Managed=true); a user-customized entry is left
+# alone.
+sync_desktop_entry() {
+  local want="$1" f="$APP_DESKTOP_FILE"
+  [ -f "$f" ] || return 0
+  grep -q '^X-DeepSeek-Harness-Managed=true$' "$f" || return 0
+  grep -q "^StartupWMClass=${want}$" "$f" && return 0
+  if grep -q '^StartupWMClass=' "$f"; then
+    sed -i "s|^StartupWMClass=.*$|StartupWMClass=${want}|" "$f"
+  else
+    printf 'StartupWMClass=%s\n' "$want" >>"$f"
+  fi
+  log "updated StartupWMClass in $f to $want"
+  if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 >/dev/null 2>&1 || true
+  elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+    kbuildsycoca5 >/dev/null 2>&1 || true
+  fi
+}
+
+open_window() {
+  local url="$1" browser started_at elapsed wmclass
+  browser="$(pick_browser)" || die "no Chromium-based browser found (install Google Chrome/Chromium, or set DSH_APP_BROWSER)"
+  wmclass="$(chrome_window_class)"
+  sync_desktop_entry "$wmclass"
+
+  started_at=$(date +%s)
+  case "$(basename "$browser")" in
+    firefox)
+      printf 'deepseek-harness-app: Firefox has no app mode; opening a plain window.\n' >&2
+      "$browser" --new-window "$url" >/dev/null 2>&1 &
+      wait $! || true
+      ;;
+    *)
+      # --app gives a chromeless window with a dedicated profile, so it is
+      # a standalone taskbar entry. Chromium derives the window class itself
+      # (chrome-<host>__-Default, ignoring --class); --class is still passed
+      # as a hint for engines that honor it, and StartupWMClass in the
+      # .desktop entry (kept in sync above) is what really matches it.
+      "$browser" --app="$url" \
+        --user-data-dir="$DATA_DIR/chrome-profile" \
+        --class="$wmclass" \
+        --no-first-run --no-default-browser-check >/dev/null 2>&1 &
+      wait $! || true
+      ;;
+  esac
+  elapsed=$(( $(date +%s) - started_at ))
+
+  if [ "${DSH_APP_OWNED:-0}" = 1 ] && [ "$DSH_APP_QUIT_WITH_WINDOW" = 1 ]; then
+    if [ "$elapsed" -ge 5 ]; then
+      stop_server
+    else
+      # Chrome exits instantly when an existing window was focused instead of
+      # opened; do not kill the server behind a window we did not close.
+      log "window closed in ${elapsed}s; keeping server (likely re-focused an existing window)"
+    fi
+  else
+    log "window closed; server keeps running — use '$0 --stop' to shut it down"
+  fi
+}
+
+# ---- argument parsing -------------------------------------------------------
+CMD="app"
+EXTRA_ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stop) CMD="stop" ;;
+    --status) CMD="status" ;;
+    --url) CMD="url" ;;
+    --restart) CMD="restart" ;;
+    --reset-profile) CMD="reset-profile" ;;
+    --keep-server) DSH_APP_QUIT_WITH_WINDOW=0 ;;
+    --quit-with-window) DSH_APP_QUIT_WITH_WINDOW=1 ;;
+    -h | --help) usage; exit 0 ;;
+    --) shift; EXTRA_ARGS=("$@"); break ;;
+    *) die "unknown option: $1 (try --help)" ;;
+  esac
+  shift
+done
+
+case "$CMD" in
+  status) show_status ;;
+  stop) stop_server ;;
+  url)
+    read_url || die "no URL recorded; run '$0' once to start the server"
+    ;;
+  reset-profile) reset_profile ;;
+  restart)
+    stop_server
+    DSH_APP_OWNED=1
+    start_server "${EXTRA_ARGS[@]}"
+    open_window "$(read_url)"
+    ;;
+  app)
+    if pid="$(server_pid)" && server_reachable; then
+      log "reusing running server: pid=$pid"
+      DSH_APP_OWNED=0
+      url="$(read_url)" || die "server is running but no URL is recorded (started outside this launcher?). Run '$0 --restart'."
+    else
+      DSH_APP_OWNED=1
+      start_server "${EXTRA_ARGS[@]}"
+      url="$(read_url)"
+    fi
+    open_window "$url"
+    ;;
+esac
