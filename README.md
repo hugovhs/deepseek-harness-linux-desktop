@@ -42,7 +42,6 @@ Then find **DeepSeek Harness** in your application menu (KDE/GNOME/etc.), or run
 | `deepseek-harness-app --url` | Print the tokenized app URL |
 | `deepseek-harness-app --stop` | Gracefully stop the local server |
 | `deepseek-harness-app --restart` | Stop the server, start fresh, open the window |
-| `deepseek-harness-app --reset-profile` | Back up and reset the app browser profile (fixes a stale titlebar icon) |
 | `deepseek-harness-app --keep-server` | This launch never stops the server on close |
 | `deepseek-harness-app --quit-with-window` | This launch stops the server when the window closes |
 | `deepseek-harness-app -- --port 9000` | Pass extra flags through to `dsh web` |
@@ -78,12 +77,11 @@ DSH_APP_START_TIMEOUT=120         # server startup wait, seconds
   keeps it in sync if you change `DSH_APP_HOST`. If you pinned the app
   while it was broken, unpin and pin it again once the icon is correct.
 - **Titlebar icon generic but taskbar correct:** the titlebar icon is set
-  by Chrome from the page's favicon, kept in the dedicated browser profile
-  (`~/.local/share/deepseek-harness/chrome-profile`). If that profile state
-  goes stale, close the app and run
-  `deepseek-harness-app --reset-profile` (backs the profile up, recreates it
-  fresh on next launch — no server data is touched). As extra robustness,
-  the dsh frontend could add one unconditional favicon line to its
+  by Chrome from the page's favicon and kept in the dedicated browser
+  profile (`~/.local/share/deepseek-harness/chrome-profile`). In our tests
+  a fresh profile shows the white whale while a reused one can fall back to
+  the generic icon; not currently being pursued. As extra robustness, the
+  dsh frontend could add one unconditional favicon line to its
   `dist/index.html` (`<link rel="icon" type="image/svg+xml"
   href="./favicon.svg" />`), since today it only ships
   `media="(prefers-color-scheme: …)"` icons, which Chromium's app-window

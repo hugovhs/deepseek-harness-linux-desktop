@@ -52,7 +52,6 @@ Usage:
   deepseek-harness-app --status        report server state and URL
   deepseek-harness-app --url           print the tokenized app URL
   deepseek-harness-app --restart       stop and reopen
-  deepseek-harness-app --reset-profile  back up and reset the app browser profile
   deepseek-harness-app --keep-server   never stop the server when the window closes
   deepseek-harness-app --quit-with-window  stop the server when the window closes
   deepseek-harness-app -- [args...]    pass extra flags to `dsh web`
@@ -189,24 +188,6 @@ stop_server() {
   log "server stopped"
 }
 
-reset_profile() {
-  # The dedicated browser profile is disposable app state (single-site cache
-  # for the local server; all real state lives server-side). If the window
-  # ever loses its icon due to stale profile state, this backs the profile
-  # up and lets the next launch recreate it fresh. Refuses to run while a
-  # window is open.
-  if pgrep -f "user-data-dir=$DATA_DIR/chrome-profile" >/dev/null 2>&1; then
-    die "close the app window first (a Chrome instance is using the profile)"
-  fi
-  if [ -d "$DATA_DIR/chrome-profile" ]; then
-    local bak="$DATA_DIR/chrome-profile.bak.$(date +%Y%m%d%H%M%S)"
-    mv "$DATA_DIR/chrome-profile" "$bak"
-    log "profile backed up to $bak; it will be recreated on next launch"
-  else
-    log "no profile to reset"
-  fi
-}
-
 show_status() {
   if pid="$(server_pid)"; then
     printf 'server: running (pid %s)\n' "$pid"
@@ -320,7 +301,6 @@ while [ $# -gt 0 ]; do
     --status) CMD="status" ;;
     --url) CMD="url" ;;
     --restart) CMD="restart" ;;
-    --reset-profile) CMD="reset-profile" ;;
     --keep-server) DSH_APP_QUIT_WITH_WINDOW=0 ;;
     --quit-with-window) DSH_APP_QUIT_WITH_WINDOW=1 ;;
     -h | --help) usage; exit 0 ;;
@@ -336,7 +316,6 @@ case "$CMD" in
   url)
     read_url || die "no URL recorded; run '$0' once to start the server"
     ;;
-  reset-profile) reset_profile ;;
   restart)
     stop_server
     DSH_APP_OWNED=1
