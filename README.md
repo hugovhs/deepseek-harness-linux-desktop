@@ -1,9 +1,29 @@
 # DeepSeek Harness desktop app (Linux)
 
+While we wait for the official DeepSeek client, I created this wrapper to let you
+launch DeepSeek Harness as a Linux desktop app.
+
 Runs [`@deepseek-ai/dsh web`](https://deepseekdsh.com/tutorials/linux) as a native-looking
 Linux app: the launcher boots the local server, captures its tokenized session URL, and
 opens the UI in a chromeless app window (Chromium `--app` mode) with its own taskbar
 entry and icon.
+
+## Requirements
+
+Before installing this wrapper, make sure you have:
+
+- **DeepSeek Harness** installed by following the
+  [official Linux installation guide](https://deepseekdsh.com/tutorials/linux).
+- **A Linux desktop environment with Bash**.
+- **Node.js and npm**, with `npx` available.
+- **A Chromium-based browser**: Google Chrome, Chromium, Brave, or Microsoft Edge.
+  The wrapper automatically selects the first supported browser found on your
+  `PATH`. You can override this with `DSH_APP_BROWSER`.
+- **Standard Linux command-line utilities**, including `setsid` (usually provided
+  by `util-linux`), `nohup` (usually provided by `coreutils`), and `curl`.
+  The wrapper uses `curl` to check whether an existing server can be reused.
+
+For terminal access, make sure `~/.local/bin` is on your `PATH`.
 
 ## Install
 
