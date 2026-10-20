@@ -130,6 +130,12 @@ read_url() {
 start_server() {
   local npx pid i url
   npx="$(find_npx)" || die "npx not found. Install Node.js or add it to PATH."
+  # GUI sessions (menu launcher) often lack nvm's node dir on PATH, so the
+  # `#!/usr/bin/env node` shebang inside npx fails with "node: No such
+  # file". Put the directory holding npx first on PATH so `node` (its
+  # sibling binary) resolves too; then prove it executes.
+  export PATH="$(dirname "$npx"):$PATH"
+  node --version >/dev/null 2>&1 || die "node does not run next to $npx. Install Node.js or fix your nvm setup."
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
   : >"$LOG_FILE"
