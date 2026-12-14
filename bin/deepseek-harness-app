@@ -117,17 +117,23 @@ find_npx() {
 
 # npm 12 resolves a bare npx package name as `@*`, which never matches a
 # prerelease-only package (e.g. @deepseek-ai/dsh has only -rc/-alpha versions).
-# Use the `latest` dist-tag when the configured package has no explicit version.
+# Append the `latest` dist-tag only to a bare registry package name with no
+# explicit version/tag. Everything else npx understands directly -- git and
+# tarball URLs, file:/github: specs, local paths -- is passed through verbatim
+# as it was before, so those specs are never corrupted with an `@latest` suffix.
 package_spec() {
-  local pkg="$1" body
+  local pkg="$1"
   case "$pkg" in
-    @*/*) body="${pkg#*/}" ;;
-    *) body="$pkg" ;;
+    *.tgz | *.tar.gz | *.tar | *.tar.bz2 | *.tar.xz | . | .. | ./* | ../* | /* | ~*)
+      printf '%s\n' "$pkg"
+      return 0
+      ;;
   esac
-  case "$body" in
-    *@*) printf '%s\n' "$pkg" ;;
-    *) printf '%s@latest\n' "$pkg" ;;
-  esac
+  if [[ "$pkg" =~ ^(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    printf '%s@latest\n' "$pkg"
+  else
+    printf '%s\n' "$pkg"
+  fi
 }
 
 server_pid() {
