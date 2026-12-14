@@ -78,15 +78,30 @@ die() {
   exit 1
 }
 
+# True when a resolved dsh path belongs to an installed @deepseek-ai/dsh
+# package (its node_modules tree and matching package manifest), so an
+# unrelated binary that happens to be named dsh is never selected.
+is_deepseek_dsh() {
+  local resolved="$1" pkg_dir
+  case "$resolved" in
+    */node_modules/@deepseek-ai/dsh/*) ;;
+    *) return 1 ;;
+  esac
+  pkg_dir="${resolved%%/node_modules/@deepseek-ai/dsh/*}/node_modules/@deepseek-ai/dsh"
+  [ -f "$pkg_dir/package.json" ] || return 1
+  grep -q '"name"[[:space:]]*:[[:space:]]*"@deepseek-ai/dsh"' "$pkg_dir/package.json"
+}
+
 find_dsh() {
   local candidate resolved
   while IFS= read -r candidate; do
     [ -x "$candidate" ] || continue
     resolved="$(readlink -f "$candidate" 2>/dev/null || true)"
     # Reject unrelated binaries named dsh (e.g. the distributed shell).
-    case "$resolved" in
-      */@deepseek-ai/dsh/*) printf '%s\n' "$candidate"; return 0 ;;
-    esac
+    if is_deepseek_dsh "$resolved"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
   done < <(
     command -v dsh 2>/dev/null || true
     ls -1d "$HOME"/.nvm/versions/node/*/bin/dsh 2>/dev/null | sort -Vr
