@@ -78,15 +78,30 @@ die() {
   exit 1
 }
 
+# True when a resolved dsh path belongs to an installed @deepseek-ai/dsh
+# package (its node_modules tree and matching package manifest), so an
+# unrelated binary that happens to be named dsh is never selected.
+is_deepseek_dsh() {
+  local resolved="$1" pkg_dir
+  case "$resolved" in
+    */node_modules/@deepseek-ai/dsh/*) ;;
+    *) return 1 ;;
+  esac
+  pkg_dir="${resolved%%/node_modules/@deepseek-ai/dsh/*}/node_modules/@deepseek-ai/dsh"
+  [ -f "$pkg_dir/package.json" ] || return 1
+  grep -q '"name"[[:space:]]*:[[:space:]]*"@deepseek-ai/dsh"' "$pkg_dir/package.json"
+}
+
 find_dsh() {
   local candidate resolved
   while IFS= read -r candidate; do
     [ -x "$candidate" ] || continue
     resolved="$(readlink -f "$candidate" 2>/dev/null || true)"
     # Reject unrelated binaries named dsh (e.g. the distributed shell).
-    case "$resolved" in
-      */@deepseek-ai/dsh/*) printf '%s\n' "$candidate"; return 0 ;;
-    esac
+    if is_deepseek_dsh "$resolved"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
   done < <(
     command -v dsh 2>/dev/null || true
     ls -1d "$HOME"/.nvm/versions/node/*/bin/dsh 2>/dev/null | sort -Vr
@@ -117,17 +132,23 @@ find_npx() {
 
 # npm 12 resolves a bare npx package name as `@*`, which never matches a
 # prerelease-only package (e.g. @deepseek-ai/dsh has only -rc/-alpha versions).
-# Use the `latest` dist-tag when the configured package has no explicit version.
+# Append the `latest` dist-tag only to a bare registry package name with no
+# explicit version/tag. Everything else npx understands directly -- git and
+# tarball URLs, file:/github: specs, local paths -- is passed through verbatim
+# as it was before, so those specs are never corrupted with an `@latest` suffix.
 package_spec() {
-  local pkg="$1" body
+  local pkg="$1"
   case "$pkg" in
-    @*/*) body="${pkg#*/}" ;;
-    *) body="$pkg" ;;
+    *.tgz | *.tar.gz | *.tar | *.tar.bz2 | *.tar.xz | . | .. | ./* | ../* | /* | ~*)
+      printf '%s\n' "$pkg"
+      return 0
+      ;;
   esac
-  case "$body" in
-    *@*) printf '%s\n' "$pkg" ;;
-    *) printf '%s@latest\n' "$pkg" ;;
-  esac
+  if [[ "$pkg" =~ ^(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    printf '%s@latest\n' "$pkg"
+  else
+    printf '%s\n' "$pkg"
+  fi
 }
 
 server_pid() {
