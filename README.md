@@ -38,8 +38,10 @@ Then find **DeepSeek Harness** in your application menu (KDE/GNOME/etc.), or run
 
 ## How it works
 
-1. `deepseek-harness-app` starts `npx --prefer-offline @deepseek-ai/dsh web --no-open`
-   on a fixed port (`127.0.0.1:8787` by default) in its own process group.
+1. `deepseek-harness-app` starts the installed `dsh web --no-open` (or
+   `npx --prefer-offline @deepseek-ai/dsh@latest web --no-open` if `dsh` is not
+   installed) on a fixed port (`127.0.0.1:8787` by default) in its own process
+   group.
 2. The server prints a session URL containing a `?token=…` auth token; the launcher
    captures it into `~/.local/state/deepseek-harness/url` (mode 600).
 3. It opens `google-chrome --app=<url>` with a dedicated browser profile
@@ -74,7 +76,7 @@ Optional file `~/.config/deepseek-harness/app.conf` (sourced by the launcher):
 ```bash
 DSH_APP_PORT=8787                 # fixed port for the local server
 DSH_APP_HOST=127.0.0.1            # bind address
-DSH_APP_PACKAGE=@deepseek-ai/dsh  # npm package to boot
+DSH_APP_PACKAGE=@deepseek-ai/dsh  # npm package for the npx fallback
 DSH_APP_BROWSER=google-chrome     # force a browser (auto-detected by default)
 DSH_APP_QUIT_WITH_WINDOW=0        # 1 = server stops when the window closes
 DSH_APP_START_TIMEOUT=120         # server startup wait, seconds

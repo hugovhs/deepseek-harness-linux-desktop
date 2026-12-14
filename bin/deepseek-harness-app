@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# deepseek-harness-app — run DeepSeek Harness (`npx @deepseek-ai/dsh web`) as a
-# Linux desktop app: it starts (or reuses) the local server and opens the UI in
-# a chromeless app window bound to a .desktop entry.
+# deepseek-harness-app — run DeepSeek Harness (`dsh web`, or
+# `npx @deepseek-ai/dsh@latest web` when dsh is not installed) as a Linux
+# desktop app: it starts (or reuses) the local server and opens the UI in a
+# chromeless app window bound to a .desktop entry.
 #
 # Commands:
 #   deepseek-harness-app                 open the app window (starting the server if needed)
@@ -14,7 +15,7 @@
 # Configuration file (sourced if present): ~/.config/deepseek-harness/app.conf
 #   DSH_APP_HOST=127.0.0.1               bind address for the local server
 #   DSH_APP_PORT=8787                    fixed port so the app URL is stable
-#   DSH_APP_PACKAGE=@deepseek-ai/dsh     npm package to boot
+#   DSH_APP_PACKAGE=@deepseek-ai/dsh     npm package for the npx fallback
 #   DSH_APP_BROWSER=                     browser binary (auto-detected when empty)
 #   DSH_APP_QUIT_WITH_WINDOW=0           1 = stop the server when the window closes
 #   DSH_APP_START_TIMEOUT=120            seconds to wait for the server to be ready
@@ -44,7 +45,7 @@ fi
 
 usage() {
   cat <<'EOF'
-deepseek-harness-app — run DeepSeek Harness (npx @deepseek-ai/dsh web) as a Linux desktop app.
+deepseek-harness-app — run DeepSeek Harness (dsh web, or npx @deepseek-ai/dsh@latest web) as a Linux desktop app.
 
 Usage:
   deepseek-harness-app                 open the app window (starting the server if needed)
@@ -59,7 +60,7 @@ Usage:
 Configuration file (sourced if present): ~/.config/deepseek-harness/app.conf
   DSH_APP_HOST=127.0.0.1               bind address for the local server
   DSH_APP_PORT=8787                    fixed port so the app URL is stable
-  DSH_APP_PACKAGE=@deepseek-ai/dsh     npm package to boot
+  DSH_APP_PACKAGE=@deepseek-ai/dsh     npm package for the npx fallback
   DSH_APP_BROWSER=                     browser binary (auto-detected when empty)
   DSH_APP_QUIT_WITH_WINDOW=0           1 = stop the server when the window closes
   DSH_APP_START_TIMEOUT=120            seconds to wait for the server to be ready
@@ -75,6 +76,23 @@ log() {
 die() {
   printf 'deepseek-harness-app: %s\n' "$*" >&2
   exit 1
+}
+
+find_dsh() {
+  local candidate resolved
+  while IFS= read -r candidate; do
+    [ -x "$candidate" ] || continue
+    resolved="$(readlink -f "$candidate" 2>/dev/null || true)"
+    # Reject unrelated binaries named dsh (e.g. the distributed shell).
+    case "$resolved" in
+      */@deepseek-ai/dsh/*) printf '%s\n' "$candidate"; return 0 ;;
+    esac
+  done < <(
+    command -v dsh 2>/dev/null || true
+    ls -1d "$HOME"/.nvm/versions/node/*/bin/dsh 2>/dev/null | sort -Vr
+    printf '%s\n' "$HOME/.local/bin/dsh" /usr/local/bin/dsh /usr/bin/dsh
+  )
+  return 1
 }
 
 find_npx() {
@@ -95,6 +113,21 @@ find_npx() {
     fi
   done
   return 1
+}
+
+# npm 12 resolves a bare npx package name as `@*`, which never matches a
+# prerelease-only package (e.g. @deepseek-ai/dsh has only -rc/-alpha versions).
+# Use the `latest` dist-tag when the configured package has no explicit version.
+package_spec() {
+  local pkg="$1" body
+  case "$pkg" in
+    @*/*) body="${pkg#*/}" ;;
+    *) body="$pkg" ;;
+  esac
+  case "$body" in
+    *@*) printf '%s\n' "$pkg" ;;
+    *) printf '%s@latest\n' "$pkg" ;;
+  esac
 }
 
 server_pid() {
@@ -127,22 +160,29 @@ read_url() {
 }
 
 start_server() {
-  local npx pid i url
-  npx="$(find_npx)" || die "npx not found. Install Node.js or add it to PATH."
+  local bin spec pid i url
+  local -a cmd
+  if bin="$(find_dsh)"; then
+    cmd=("$bin")
+  else
+    bin="$(find_npx)" || die "dsh not found and npx is unavailable. Install @deepseek-ai/dsh or Node.js/npx."
+    spec="$(package_spec "$DSH_APP_PACKAGE")"
+    cmd=("$bin" --prefer-offline "$spec")
+  fi
   # GUI sessions (menu launcher) often lack nvm's node dir on PATH, so the
-  # `#!/usr/bin/env node` shebang inside npx fails with "node: No such
-  # file". Put the directory holding npx first on PATH so `node` (its
+  # `#!/usr/bin/env node` shebang inside dsh/npx fails with "node: No such
+  # file". Put the directory holding the binary first on PATH so `node` (its
   # sibling binary) resolves too; then prove it executes.
-  export PATH="$(dirname "$npx"):$PATH"
-  node --version >/dev/null 2>&1 || die "node does not run next to $npx. Install Node.js or fix your nvm setup."
+  export PATH="$(dirname "$bin"):$PATH"
+  node --version >/dev/null 2>&1 || die "node does not run next to $bin. Install Node.js or fix your nvm setup."
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
   : >"$LOG_FILE"
   rm -f "$URL_FILE"
 
-  log "starting server: $npx --prefer-offline $DSH_APP_PACKAGE web --no-open --host $DSH_APP_HOST --port $DSH_APP_PORT"
-  # Own process group (setsid) so --stop can tear down npx and the node child.
-  setsid nohup "$npx" --prefer-offline "$DSH_APP_PACKAGE" web \
+  log "starting server: ${cmd[*]} web --no-open --host $DSH_APP_HOST --port $DSH_APP_PORT"
+  # Own process group (setsid) so --stop can tear down the server and its children.
+  setsid nohup "${cmd[@]}" web \
     --no-open --host "$DSH_APP_HOST" --port "$DSH_APP_PORT" "$@" \
     >>"$LOG_FILE" 2>&1 &
   pid=$!
