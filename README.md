@@ -48,8 +48,9 @@ Then find **DeepSeek Harness** in your application menu (KDE/GNOME/etc.), or run
    and advertises the class `chrome-<host>__-Default` instead (verified via
    `WAYLAND_DEBUG` + KWin); the `.desktop` entry therefore uses exactly that
    value as `StartupWMClass`, and the launcher keeps it in sync if you
-   change `DSH_APP_HOST`. Without that match the taskbar/titlebar fall back
-   to the generic Wayland icon.
+   change `DSH_APP_HOST`. A mismatch can cause a generic taskbar icon;
+   on KDE Wayland, the titlebar can still show a generic icon even when
+   `StartupWMClass` matches (see Troubleshooting below).
 4. If the server is already running, the launcher reuses it and just opens (or
    focuses) the window — launching the app twice behaves like a single app.
 
@@ -96,16 +97,31 @@ DSH_APP_START_TIMEOUT=120         # server startup wait, seconds
   so `install.sh` writes exactly that as `StartupWMClass` and the launcher
   keeps it in sync if you change `DSH_APP_HOST`. If you pinned the app
   while it was broken, unpin and pin it again once the icon is correct.
-- **Titlebar icon generic but taskbar correct:** the titlebar icon is set
-  by Chrome from the page's favicon and kept in the dedicated browser
-  profile (`~/.local/share/deepseek-harness/chrome-profile`). In our tests
-  a fresh profile shows the white whale while a reused one can fall back to
-  the generic icon; not currently being pursued. As extra robustness, the
-  dsh frontend could add one unconditional favicon line to its
-  `dist/index.html` (`<link rel="icon" type="image/svg+xml"
-  href="./favicon.svg" />`), since today it only ships
-  `media="(prefers-color-scheme: …)"` icons, which Chromium's app-window
-  icon picker sometimes ignores.
+- **Titlebar icon generic but taskbar correct (KDE Wayland):** matching
+  `StartupWMClass` alone may not be sufficient. In the confirmed case, KWin
+  reported `resourceName: chrome`, `resourceClass: chrome-127.0.0.1__-Default`,
+  and `desktopFile: chrome-127.0.0.1__-Default`, while the installed desktop
+  entry was `deepseek-harness.desktop`. Explicitly associating the window
+  with that entry fixed the titlebar icon without changing the favicon or
+  deleting the browser profile.
+
+  To apply the verified local workaround:
+
+  1. With the app window active, press **Alt+F3** and open **More Actions →
+     Configure Special Application Settings** (labels may vary by KDE version).
+  2. Match the app's window class. With **Match whole window class** enabled,
+     the confirmed value is `chrome chrome-127.0.0.1__-Default`; use an exact
+     match, not just `chrome`, to avoid affecting unrelated browser windows.
+     If you use a different host, inspect the actual window class first.
+  3. Add **Desktop file name**, select **Force**, and set its value to
+     `deepseek-harness` (no path or `.desktop` extension).
+  4. Apply the rule and check the titlebar icon. If needed, close only the app
+     window and reopen it from the application menu.
+
+  This is a manual KDE-specific workaround, not an automatic installer fix
+  or a guarantee for other Linux desktops. Remove the rule to undo it.
+  The earlier favicon/profile explanation was not established as the cause
+  of this case; clearing the browser profile is not required for this fix.
 - **Launcher does nothing / entry missing after reboot:** never copy
   `./deepseek-harness.desktop` from the repo — it is a template with
   `@PLACEHOLDERS@`. Always re-run `./install.sh` (add `--desktop` if you
